@@ -97,3 +97,35 @@ def test_gpu_decode_and_overlay_give_the_same_picture(source, tmp_path):
     assert inside[2][0] < 40
     assert inside[15][0] > 200 and inside[15][1] < 60
     assert video[:, 5, 5].max() < 40
+
+
+def test_gpu_composition_keeps_every_frame_in_step_while_the_gpu_is_busy(source, tmp_path):
+    """
+    Frames handed from overlay_cuda straight to NVENC could be overwritten by
+    later ones before they were encoded, when the GPU was under load. Several
+    compositions at once provide the load.
+    """
+    from vodloader.ffmpeg import gpu_composition_available
+    if not gpu_composition_available():
+        pytest.skip('no NVIDIA GPU usable by ffmpeg here')
+
+    total = FPS * SECONDS
+    info = VideoInfo(width=VIDEO_W, height=VIDEO_H, frame_rate=float(FPS), duration=float(SECONDS), codec='h264')
+
+    async def compose(output):
+        await StreamingComposer().compose_with_overlay(
+            original_path=source, output_path=output, overlay_x=10, overlay_y=20,
+            overlay_width=OVERLAY_W, overlay_height=OVERLAY_H,
+            frame_generator=batched_stream(red_from_one_second(), FPS, total, batch_frames=7),
+            total_frames=total, original_info=info, gpu_filters=True)
+
+    async def run():
+        outputs = [tmp_path / f'out{n}.mp4' for n in range(12)]
+        for start in range(0, len(outputs), 4):
+            await asyncio.gather(*(compose(output) for output in outputs[start:start + 4]))
+        return outputs
+
+    expected = '.' * FPS + 'R' * (total - FPS)          # red from one second in, never before
+    for output in asyncio.run(run()):
+        red = decode(output)[:, 20 + OVERLAY_H // 2, 10 + OVERLAY_W // 2, 0]
+        assert ''.join('R' if value > 128 else '.' for value in red) == expected

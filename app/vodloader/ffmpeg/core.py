@@ -137,7 +137,7 @@ def gpu_composition_available() -> bool:
         '-filter_complex',
         '[0:v]format=yuv420p,hwupload_cuda[base];'
         '[1:v]format=yuva420p,hwupload_cuda[ov];'
-        '[base][ov]overlay_cuda=8:8[v]',
+        '[base][ov]overlay_cuda=8:8,hwdownload,format=yuv420p[v]',
         '-map', '[v]', '-frames:v', '1', '-an', '-c:v', 'hevc_nvenc', '-f', 'null', '-',
     ]
     try:
@@ -174,10 +174,16 @@ def build_composition_command(
     """
     The ffmpeg command that overlays raw RGBA frames from stdin onto a video.
 
-    With gpu_filters the video is decoded by NVDEC, blended by overlay_cuda
-    and handed to the encoder without leaving GPU memory, which costs about a
-    third of the CPU of doing the decode and blend in software. Only the small
-    overlay frames are converted on the CPU and uploaded.
+    With gpu_filters the video is decoded by NVDEC and blended by overlay_cuda,
+    which costs well under half the CPU of doing the decode and blend in
+    software. Only the small overlay frames are converted on the CPU and
+    uploaded.
+
+    The blended frame is downloaded before it goes to the encoder. Passing the
+    GPU frame straight to NVENC is not safe: with the GPU under load, frames
+    were overwritten by later ones before they had been encoded, so the
+    overlay showed up to several frames early. The download waits for the
+    blend to finish and gives the encoder its own copy.
     """
     if gpu_filters:
         decode_args = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
@@ -185,7 +191,8 @@ def build_composition_command(
         graph = (
             '[0:v]scale_cuda=format=yuv420p[base];'
             '[1:v]format=yuva420p,hwupload_cuda[ov];'
-            f'[base][ov]overlay_cuda={overlay_x}:{overlay_y}:eof_action=pass[v]'
+            f'[base][ov]overlay_cuda={overlay_x}:{overlay_y}:eof_action=pass,'
+            'hwdownload,format=yuv420p[v]'
         )
         pixel_format_args: List[str] = []
     else:
