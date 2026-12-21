@@ -19,9 +19,14 @@ from typing import Optional, List, Dict, Any
 from vodloader.ffmpeg import probe_video
 
 from vodloader.models import VideoFile, Message, ChannelConfig
-from .browser_manager import BrowserManager, BrowserManagerError, browser_context
-from .chat_renderer import ChatRenderer, ChatRendererError, VideoMetadataError
-from .video_compositor import composite_videos, VideoCompositionError, verify_composition_requirements
+from vodloader import config as app_config
+from vodloader.emotes.images import EmoteStore
+from .browser_manager import BrowserManagerError
+from .overlay import build_chat_frames, chat_lines
+from .video_compositor import (
+    composite_videos, get_video_info, overlay_dimensions,
+    VideoCompositionError, verify_composition_requirements,
+)
 
 logger = logging.getLogger('vodloader.chat_video.generator')
 
@@ -136,7 +141,9 @@ class ChatVideoGenerator:
             
             # Step 4: Stream chat overlay directly to compositor
             logger.info(f'Step 4/5: Streaming chat overlay composition')
-            composite_video_path = await self._generate_streaming_composition(messages, config, video_info, video)
+            composite_video_path = await self._generate_streaming_composition(
+                messages, config, video_info, video, cancellation_event
+            )
             
             # Step 5: Update database with composite video path
             logger.info(f'Step 5/5: Updating database record for video {video.id}')
@@ -370,8 +377,7 @@ class ChatVideoGenerator:
             )
             return video_info
             
-        except VideoMetadataError:
-            # Re-raise metadata errors as-is
+        except ChatOverlayError:
             raise
         except Exception as e:
             logger.error(f'Error extracting video metadata for {video.id}: {e}')
@@ -406,16 +412,21 @@ class ChatVideoGenerator:
         messages: List[Message], 
         config: ChannelConfig, 
         video_info: Dict[str, Any], 
-        video: VideoFile
+        video: VideoFile,
+        cancellation_event: Optional[asyncio.Event] = None,
     ) -> Path:
         """
         Generate chat overlay and composite video using streaming approach.
+
+        Every message is laid out once in a browser, which is then closed.
+        Overlay frames are built from those layouts and streamed to ffmpeg.
         
         Args:
             messages: List of messages to render
             config: Channel configuration
             video_info: Video metadata dictionary
             video: Original video file
+            cancellation_event: Event to signal cancellation
             
         Returns:
             Path to the generated composite video
@@ -430,88 +441,74 @@ class ChatVideoGenerator:
             # Register output path as temporary file for cleanup
             self._add_temp_file(output_path)
             
-            # Log streaming composition start with parameters
-            overlay_width = config.get_chat_overlay_width() or int(video_info['width'] * 0.2)
-            overlay_height = config.get_chat_overlay_height() or int(video_info['height'] * 0.4)
-            total_frames = int(video_info['duration'] * video_info['frame_rate'])
-            
-            logger.info(
-                f'Starting streaming composition: {len(messages)} messages, '
-                f'{overlay_width}x{overlay_height} overlay, '
-                f'{video_info["frame_rate"]}fps, {total_frames} frames'
-            )
-            
-            # Monitor memory before starting browser
             await self._monitor_memory_usage()
             
-            # Verify streaming composition requirements
             logger.debug('Verifying composition requirements')
             await verify_composition_requirements(
                 original_path=video.path,
                 output_path=output_path
             )
             
-            # Use browser context manager for resource management
-            browser_config = {
-                'overlay_width': overlay_width,
-                'overlay_height': overlay_height
-            }
+            original_info = await get_video_info(video.path)
+            overlay_width, overlay_height = overlay_dimensions(config, original_info)
             
-            async with browser_context(browser_config) as (browser, page):
-                # Monitor memory during browser operations
-                await self._monitor_memory_usage()
-                
-                # Create chat renderer and prepare page
-                logger.debug('Creating ChatRenderer instance')
-                renderer = ChatRenderer(messages, config, video_info)
-                
-                # Prepare page for streaming
-                await renderer.prepare_for_streaming(page)
-                
-                # Monitor memory before streaming composition
-                await self._monitor_memory_usage()
-                
-                # Start streaming composition
-                logger.info(f'Starting streaming composition to {output_path}')
-                composition_start_time = time.time()
-                
-                # Generate frame stream and pass to compositor
-                frame_generator = renderer.generate_frame_stream(page)
-                
-                await composite_videos(
-                    original_path=video.path,
-                    page=page,
-                    output_path=output_path,
-                    config=config,
-                    frame_generator=frame_generator,
-                    total_frames=total_frames
+            # Message times are measured from when this file started recording.
+            lines = chat_lines(messages, video.started_at, original_info.duration)
+            logger.info(
+                f'Starting streaming composition: {len(lines)} messages, '
+                f'{overlay_width}x{overlay_height} overlay, {original_info.frame_rate}fps'
+            )
+            
+            layout_start_time = time.time()
+            chat_frames = await build_chat_frames(
+                lines, config, overlay_width, overlay_height,
+                EmoteStore(app_config.EMOTE_CACHE_DIR),
+            )
+            logger.info(f'Chat layout took {time.time() - layout_start_time:.1f}s')
+            
+            await self._monitor_memory_usage()
+            
+            logger.info(f'Starting streaming composition to {output_path}')
+            composition_start_time = time.time()
+            
+            await composite_videos(
+                original_path=video.path,
+                output_path=output_path,
+                config=config,
+                chat_frames=chat_frames,
+                original_info=original_info,
+                cancellation_event=cancellation_event,
+            )
+            
+            composition_duration = time.time() - composition_start_time
+            
+            # Verify output file was created and has reasonable size
+            if not output_path.exists():
+                raise ChatOverlayError(
+                    f'Composite video was not created at {output_path}',
+                    video_id=self._video_id
                 )
-                
-                composition_duration = time.time() - composition_start_time
-                
-                # Verify output file was created and has reasonable size
-                if not output_path.exists():
-                    raise ChatOverlayError(
-                        f'Composite video was not created at {output_path}',
-                        video_id=self._video_id
-                    )
-                
-                output_size_mb = output_path.stat().st_size / (1024 * 1024)
-                if output_size_mb < 1.0:  # Less than 1MB is suspicious for a composite video
-                    logger.warning(f'Composite video is very small: {output_size_mb:.2f}MB')
-                
-                logger.info(
-                    f'Successfully generated composite video at {output_path} '
-                    f'({output_size_mb:.1f}MB) in {composition_duration:.1f}s'
-                )
-                
-                # Remove from temp files since it was successful
-                if output_path in self._temp_files:
-                    self._temp_files.remove(output_path)
-                
-                return output_path
+            
+            output_size_mb = output_path.stat().st_size / (1024 * 1024)
+            if output_size_mb < 1.0:  # Less than 1MB is suspicious for a composite video
+                logger.warning(f'Composite video is very small: {output_size_mb:.2f}MB')
+            
+            logger.info(
+                f'Successfully generated composite video at {output_path} '
+                f'({output_size_mb:.1f}MB) in {composition_duration:.1f}s'
+            )
+            
+            # Remove from temp files since it was successful
+            if output_path in self._temp_files:
+                self._temp_files.remove(output_path)
+            
+            return output_path
                     
-        except (BrowserManagerError, ChatRendererError, VideoCompositionError) as e:
+        except asyncio.CancelledError:
+            raise
+        except ChatOverlayError:
+            raise
+        except (BrowserManagerError, VideoCompositionError) as e:
             logger.error(f'Error generating composition for video {self._video_id}: {e}')
             raise ChatOverlayError(
                 f'Composition failed: {e}',

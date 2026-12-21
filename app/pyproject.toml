@@ -6,6 +6,7 @@ requires-python = ">= 3.8"
 dependencies = [
     "streamlink==6.8.3",
     "twitchAPI==4.2.1",
+    "aiohttp",
     "pyyaml==6.0.1",
     "aiosqlite==0.20.0",
     "aiomysql==0.2.0",

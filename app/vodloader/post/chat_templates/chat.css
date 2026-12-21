@@ -81,15 +81,13 @@ body {
     transform: translateY(0);
 }
 
-/* Message fade-in animation */
-.chat-message.entering {
-    opacity: 0;
-    transform: translateY(20px);
-}
-
-.chat-message.entered {
-    opacity: 1;
-    transform: translateY(0);
+/* Hole left for an emote; the image is pasted in when frames are built. */
+.chat-emote {
+    display: inline-block;
+    vertical-align: middle;
+    /* Overhangs its line by less than the 4px gap between messages, so emotes
+       on neighbouring lines never overlap. */
+    margin: -2px 0;
 }
 
 /* Username styling with Twitch colors */

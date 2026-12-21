@@ -337,6 +337,8 @@ class StreamingComposer:
         output_path: Union[str, Path],
         overlay_x: int,
         overlay_y: int,
+        overlay_width: int,
+        overlay_height: int,
         frame_generator: AsyncGenerator[bytes, None],
         total_frames: int,
         original_info: VideoInfo,
@@ -354,7 +356,10 @@ class StreamingComposer:
             output_path: Path for output video
             overlay_x: X position for overlay
             overlay_y: Y position for overlay
-            frame_generator: Async generator yielding PNG frame bytes
+            overlay_width: Width of the overlay frames in pixels
+            overlay_height: Height of the overlay frames in pixels
+            frame_generator: Async generator yielding raw RGBA overlay frames,
+                one per video frame, in chunks of any size
             total_frames: Total number of frames to process
             original_info: Original video information
             video_codec: Video codec for output (auto-selects H.265 when omitted)
@@ -394,9 +399,10 @@ class StreamingComposer:
                 'ffmpeg', '-y', '-hide_banner', '-nostats',
                 # Original video input
                 '-i', str(original_path),
-                # Overlay frames input (streaming)
-                '-f', 'image2pipe',
-                '-vcodec', 'png',
+                # Overlay frames input (streaming, uncompressed)
+                '-f', 'rawvideo',
+                '-pix_fmt', 'rgba',
+                '-s', f'{overlay_width}x{overlay_height}',
                 '-r', str(original_info.frame_rate),
                 '-i', '-',  # Read from stdin
                 # Apply overlay filter
@@ -428,7 +434,9 @@ class StreamingComposer:
             self._stderr_task = asyncio.create_task(self._drain_stderr(self.process.stderr))
             
             # Stream frames with cancellation support
-            await self._stream_frames(frame_generator, total_frames, cancellation_event)
+            await self._stream_frames(
+                frame_generator, total_frames, overlay_width * overlay_height * 4, cancellation_event
+            )
             
             # Wait for completion with cancellation support
             if cancellation_event:
@@ -531,12 +539,13 @@ class StreamingComposer:
         self,
         frame_generator: AsyncGenerator[bytes, None],
         total_frames: int,
+        frame_size: int,
         cancellation_event: Optional[asyncio.Event] = None
     ) -> None:
-        """Stream frames to ffmpeg process with cancellation support."""
-        import time
-        
+        """Stream raw frame chunks to ffmpeg process with cancellation support."""
         frame_count = 0
+        bytes_sent = 0
+        next_progress = max(1, total_frames // 10)
         
         try:
             async for frame_bytes in frame_generator:
@@ -549,11 +558,13 @@ class StreamingComposer:
                     self.process.stdin.write(frame_bytes)
                     await self.process.stdin.drain()
                 
-                frame_count += 1
+                bytes_sent += len(frame_bytes)
+                frame_count = bytes_sent // frame_size
                 
-                # Log progress
-                if total_frames > 100 and frame_count % (total_frames // 10) == 0:
+                # Log progress roughly every 10%
+                if total_frames > 100 and frame_count >= next_progress:
                     self._log_progress(frame_count, total_frames)
+                    next_progress = (frame_count // max(1, total_frames // 10) + 1) * max(1, total_frames // 10)
             
             # Close stdin
             if self.process and self.process.stdin:
