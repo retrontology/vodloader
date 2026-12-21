@@ -3,7 +3,13 @@ from typing import Self, List, Dict, Tuple
 from vodloader.database import *
 from vodloader.util import *
 from vodloader.models import BaseModel, TwitchChannel, VideoFile
-from typing import Any
+from vodloader.emotes.matching import (
+    EmoteRef,
+    Positions,
+    parse_third_party_tag,
+    parse_twitch_tag,
+)
+from typing import Any, Optional
 
 
 class Message(BaseModel):
@@ -28,6 +34,7 @@ class Message(BaseModel):
             turbo BOOL NOT NULL DEFAULT 0,
             user_id INT UNSIGNED NOT NULL,
             user_type VARCHAR(256) DEFAULT NULL,
+            third_party_emotes VARCHAR(2048) DEFAULT NULL,
             PRIMARY KEY (id),
             FOREIGN KEY (channel) REFERENCES {TwitchChannel.table_name}(id)
         );
@@ -50,6 +57,33 @@ class Message(BaseModel):
     turbo: bool
     user_id: int
     user_type: str
+    # BTTV/FFZ/7TV emotes found when the message arrived, in the form
+    # "provider:id:start-end,start-end/...". New columns must stay last here
+    # and in __init__: rows are loaded by position, and a migrated table has
+    # them appended at the end.
+    third_party_emotes: Optional[str]
+
+    @classmethod
+    async def initialize(cls):
+        await super().initialize()
+        await cls._add_missing_column('third_party_emotes', 'VARCHAR(2048) DEFAULT NULL')
+
+    @classmethod
+    async def _add_missing_column(cls, column: str, definition: str) -> None:
+        """Add a column to a table created before the column existed."""
+        db = await get_db()
+        connection = await db.connect()
+        cursor = await connection.cursor()
+        try:
+            try:
+                await cursor.execute(f'SELECT {column} FROM {cls.table_name} LIMIT 0;')
+            except Exception:
+                await cursor.execute(f'ALTER TABLE {cls.table_name} ADD COLUMN {column} {definition};')
+                await connection.commit()
+        finally:
+            await cursor.close()
+            closer = connection.close()
+            if closer: await closer
     
     def __init__(
             self,
@@ -70,6 +104,7 @@ class Message(BaseModel):
             turbo: bool,
             user_id: int,
             user_type: str,
+            third_party_emotes: Optional[str] = None,
         ) -> None:
         self.id = id
         self.content = content
@@ -93,6 +128,7 @@ class Message(BaseModel):
         self.turbo = turbo
         self.user_id = user_id
         self.user_type = user_type
+        self.third_party_emotes = third_party_emotes
 
 
     @classmethod
@@ -166,18 +202,10 @@ class Message(BaseModel):
             badge_info[key] = value
         return badge_info
     
-    def parse_emotes(self) -> Dict[int, List[Tuple[int, int]]]:
-        if self.emotes == None:
-            return None
-        
-        emotes = {}
-        for emote in self.emotes.split('/'):
-            number, places= emote.split(':', 1)
-            index = []
-            for place in places.split(','):
-                start, end = place.split('-', 1)
-                index.append((int(start), int(end)))
-            emotes[int(number)] = index.copy()
-        return emotes
+    def parse_emotes(self) -> Dict[str, Positions]:
+        """Twitch emotes in this message, as emote ID -> inclusive positions."""
+        return parse_twitch_tag(self.emotes)
 
-
+    def parse_third_party_emotes(self) -> Dict[EmoteRef, Positions]:
+        """BTTV/FFZ/7TV emotes in this message, as emote -> inclusive positions."""
+        return parse_third_party_tag(self.third_party_emotes)

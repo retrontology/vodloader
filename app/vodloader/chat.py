@@ -6,6 +6,8 @@ import re
 from typing import Set, Optional
 from vodloader.models import Message, ClearChatEvent, ClearMsgEvent, TwitchChannel
 from vodloader.util import MockEvent
+from vodloader.emotes.matching import find_third_party_emotes, format_third_party_tag
+from vodloader.emotes.providers import EmoteRegistry
 
 
 PASSWORD_LENGTH = 16
@@ -14,8 +16,9 @@ TWITCH_IRC_PORT = 6667
 
 
 class AsyncTwitchBot:
-    def __init__(self) -> None:
+    def __init__(self, emotes: Optional[EmoteRegistry] = None) -> None:
         self.logger = logging.getLogger('vodloader.chatbot')
+        self.emotes = emotes or EmoteRegistry()
         self.username = self.gen_username()
         self.password = self.gen_password()
         self.reader: Optional[asyncio.StreamReader] = None
@@ -252,10 +255,26 @@ class AsyncTwitchBot:
             )
             
             message = Message.from_event(mock_event)
+            message.third_party_emotes = await self._find_third_party_emotes(message)
             await message.save()
             self.logger.debug(f'Saved message from {message.display_name}: {message.content[:50]}...')
         except Exception as e:
             self.logger.error(f'Failed to save message: {e}')
+
+    async def _find_third_party_emotes(self, message: Message) -> Optional[str]:
+        """
+        Record which words are BTTV/FFZ/7TV emotes right now, the way Twitch
+        records its own. Channels change their emotes, so this cannot be
+        worked out reliably later. A failed lookup must never lose the message.
+        """
+        try:
+            names = await self.emotes.names_for(message.channel)
+            return format_third_party_tag(
+                find_third_party_emotes(message.content, names, message.emotes)
+            )
+        except Exception as e:
+            self.logger.warning(f'Emote lookup failed for channel {message.channel}: {e}')
+            return None
 
     async def _handle_clearchat(self, parsed_message: dict):
         """Handle CLEARCHAT command"""
