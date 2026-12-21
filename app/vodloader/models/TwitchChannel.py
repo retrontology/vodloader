@@ -112,7 +112,7 @@ class TwitchChannel(BaseModel):
     async def get_config(self):
         """Get the channel configuration"""
         from vodloader.models.ChannelConfig import ChannelConfig
-        return await ChannelConfig.get_by_id(self.id)
+        return await ChannelConfig.get(id=self.id) or ChannelConfig(id=self.id)
 
     async def get_video_stream(self, quality=None, token=None) -> TwitchHLSStream:
         if quality is None:

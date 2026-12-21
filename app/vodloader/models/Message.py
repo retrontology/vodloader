@@ -155,9 +155,10 @@ class Message(BaseModel):
             (video.id, )
         )
         args_list = await cursor.fetchall()
+        columns = cursor.description
         
         # Create messages (constructor handles timezone conversion)
-        messages = [cls(*args) for args in args_list]
+        messages = [cls.from_row(columns, args) for args in args_list]
         
         await cursor.close()
         closer = connection.close()

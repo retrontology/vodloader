@@ -56,7 +56,8 @@ class VideoFile(EndableModel):
         self.stream = int(stream)
         self.channel = int(channel)
         self.quality = quality
-        self.path = Path(path).resolve()
+        # None once the original has been deleted after transcoding.
+        self.path = Path(path).resolve() if path else None
         self.started_at = started_at
         self.ended_at = ended_at
         self.part = part

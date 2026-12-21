@@ -4,6 +4,7 @@ from typing import Self, List
 from vodloader.database import *
 from vodloader.util import *
 from enum import Enum
+import inspect
 import logging
 
 
@@ -35,6 +36,18 @@ class BaseModel():
                 extra_attributes.append(attribute)
         return extra_attributes
     
+    @classmethod
+    def from_row(cls, columns, row) -> Self:
+        """
+        Build a model from a database row, matching values to the constructor
+        by column name. A table that gained columns through ALTER TABLE can
+        have them in a different order from a newly created one, so position
+        cannot be relied on.
+        """
+        accepted = inspect.signature(cls.__init__).parameters
+        values = {column[0]: value for column, value in zip(columns, row)}
+        return cls(**{name: value for name, value in values.items() if name in accepted})
+
     @classmethod
     async def initialize(cls):
         db = await get_db()
@@ -129,12 +142,13 @@ class BaseModel():
             values
         )
         args = await cursor.fetchone()
+        columns = cursor.description
         await cursor.close()
         closer = connection.close()
         if closer: await closer
 
         if args:
-            return cls(*args)
+            return cls.from_row(columns, args)
         else:
             return None
     
@@ -184,12 +198,13 @@ class BaseModel():
             values
         )
         args_list = await cursor.fetchall()
+        columns = cursor.description
         await cursor.close()
         closer = connection.close()
         if closer: await closer
 
         if args_list:
-            return (cls(*args) for args in args_list)
+            return (cls.from_row(columns, args) for args in args_list)
         else:
             return []
 
@@ -214,12 +229,13 @@ class BaseModel():
             """
         )
         args_list = await cursor.fetchall()
+        columns = cursor.description
         await cursor.close()
         closer = connection.close()
         if closer: await closer
 
         if args_list:
-            return (cls(*args) for args in args_list)
+            return (cls.from_row(columns, args) for args in args_list)
         else:
             return None
 
