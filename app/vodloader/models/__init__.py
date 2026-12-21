@@ -3,7 +3,9 @@ from .TwitchChannel import TwitchChannel
 from .TwitchChannelUpdate import TwitchChannelUpdate
 from .TwitchStream import TwitchStream
 from .VideoFile import VideoFile
-from .YouTubeVideo import YouTubeVideo
+from .YouTubeAccount import YouTubeAccount
+from .YouTubePlaylist import YouTubePlaylist
+from .YouTubeUpload import YouTubeUpload
 from .Message import Message
 from .ClearChatEvent import ClearChatEvent
 from .ClearMsgEvent import ClearMsgEvent
@@ -15,7 +17,9 @@ MODELS: List[BaseModel] = [
     TwitchStream,
     TwitchChannelUpdate,
     VideoFile,
-    YouTubeVideo,
+    YouTubeAccount,
+    YouTubePlaylist,
+    YouTubeUpload,
     Message,
     ClearChatEvent,
     ClearMsgEvent,

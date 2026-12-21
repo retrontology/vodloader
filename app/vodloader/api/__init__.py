@@ -8,6 +8,7 @@ The API is organized into submodules for better maintainability:
 - validation: Request data validation functions
 - utils: Common utility functions
 - channels: Channel management endpoints
+- youtube: YouTube sign-in, upload settings and the upload queue
 - constants: API constants and configuration
 """
 
@@ -16,6 +17,7 @@ from vodloader import config
 
 from .channels import channels_bp
 from .chat_config import chat_config_bp
+from .youtube import youtube_bp
 
 
 def create_api() -> Quart:
@@ -30,6 +32,7 @@ def create_api() -> Quart:
     # Register blueprints
     app.register_blueprint(channels_bp)
     app.register_blueprint(chat_config_bp)
+    app.register_blueprint(youtube_bp)
     
     return app
 

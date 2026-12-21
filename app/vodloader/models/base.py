@@ -96,6 +96,16 @@ class BaseModel():
                 self.logger.error(f'Failed to save {self.__class__.__name__}: {e}')
             raise
 
+    async def delete(self):
+        db = await get_db()
+        connection = await db.connect()
+        cursor = await connection.cursor()
+        await cursor.execute(f'DELETE FROM {self.table_name} WHERE id={db.char};', (self.id,))
+        await connection.commit()
+        await cursor.close()
+        closer = connection.close()
+        if closer: await closer
+
     @classmethod
     async def get(
         cls,

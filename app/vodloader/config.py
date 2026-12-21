@@ -22,6 +22,20 @@ DB_SCHEMA = os.environ.get("DB_SCHEMA", "vodloader")
 # Downloaded emote images are kept here so each is fetched once.
 EMOTE_CACHE_DIR = Path(os.environ.get("EMOTE_CACHE_DIR", DOWNLOAD_DIR / ".emote_cache"))
 
+# YouTube upload. The client ID and secret come from an OAuth client in the
+# Google Cloud console; the redirect URI must be registered on that client and
+# lead to this app's /youtube/auth/callback route.
+YOUTUBE_CLIENT_ID = os.environ.get("YOUTUBE_CLIENT_ID")
+YOUTUBE_CLIENT_SECRET = os.environ.get("YOUTUBE_CLIENT_SECRET")
+YOUTUBE_REDIRECT_URI = os.environ.get("YOUTUBE_REDIRECT_URI")
+# Privacy of uploads for channels that have not chosen their own: private,
+# unlisted or public. Google keeps uploads private until the API project has
+# passed its compliance audit, whatever is asked for here.
+YOUTUBE_DEFAULT_PRIVACY = os.environ.get("YOUTUBE_DEFAULT_PRIVACY", "private").lower()
+# Playlist every upload is added to, for channels that have not named their
+# own. {channel} is the Twitch channel's name. Empty means no playlist.
+YOUTUBE_DEFAULT_PLAYLIST_NAME = os.environ.get("YOUTUBE_DEFAULT_PLAYLIST_NAME", "{channel} VODs")
+
 
 
 if not DOWNLOAD_DIR.exists():

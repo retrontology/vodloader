@@ -13,6 +13,8 @@ from vodloader.vodloader import subscribe, cancel_all_downloads
 from vodloader.post.transcoding import transcode_listener, transcode_queue, queue_trancodes, cancel_transcoding
 from vodloader import config
 from vodloader.chat import bot
+from vodloader.youtube.auth import client_from_config
+from vodloader.youtube.uploader import Uploader
 
 
 def parse_args():
@@ -83,6 +85,7 @@ async def main():
     api_task = None
     transcode_task = None
     chatbot_task = None
+    upload_task = None
     
     try:
         # Initialize DB
@@ -122,6 +125,13 @@ async def main():
         api_task = asyncio.create_task(serve(api, hypercorn_config))
         transcode_task = asyncio.create_task(transcode_listener())
 
+        # Upload finished videos to YouTube, if it has been set up
+        youtube_client = client_from_config()
+        if youtube_client:
+            upload_task = asyncio.create_task(Uploader(youtube_client).run())
+        else:
+            logger.info("YouTube upload is not set up (YOUTUBE_CLIENT_ID etc. missing); uploads are off")
+
         # Queue existing videos for transcoding
         await queue_trancodes()
         
@@ -146,10 +156,10 @@ async def main():
     except Exception as e:
         logger.error(f"Unexpected error in main: {e}")
     finally:
-        await cleanup_services(logger, api_task, transcode_task, chatbot_task)
+        await cleanup_services(logger, api_task, transcode_task, chatbot_task, upload_task)
 
 
-async def cleanup_services(logger, api_task, transcode_task, chatbot_task):
+async def cleanup_services(logger, api_task, transcode_task, chatbot_task, upload_task=None):
     """Cleanup all services gracefully"""
     logger.info('Shutting down services...')
     
@@ -175,7 +185,9 @@ async def cleanup_services(logger, api_task, transcode_task, chatbot_task):
         logger.error(f"Error stopping chat bot: {e}")
     
     # Cancel tasks gracefully with timeout
-    tasks_to_cancel = [task for task in [api_task, transcode_task, chatbot_task] if task and not task.done()]
+    # An upload cancelled here is continued from where it stopped at the next start.
+    tasks_to_cancel = [
+        task for task in [api_task, transcode_task, chatbot_task, upload_task] if task and not task.done()]
     
     if tasks_to_cancel:
         logger.info(f"Cancelling {len(tasks_to_cancel)} running tasks...")

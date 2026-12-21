@@ -36,6 +36,13 @@ class ChannelConfig(BaseModel):
             chat_message_duration FLOAT DEFAULT NULL,
             enable_chat_overlay BOOL DEFAULT FALSE,
             keep_chat_overlay BOOL DEFAULT TRUE,
+            enable_youtube_upload BOOL DEFAULT FALSE,
+            youtube_account VARCHAR(64) DEFAULT NULL,
+            youtube_title_template VARCHAR(255) DEFAULT NULL,
+            youtube_description_template VARCHAR(5000) DEFAULT NULL,
+            youtube_privacy VARCHAR(16) DEFAULT NULL,
+            youtube_playlist_name VARCHAR(150) DEFAULT NULL,
+            delete_after_upload BOOL DEFAULT FALSE,
             PRIMARY KEY (id),
             FOREIGN KEY (id) REFERENCES twitch_channel(id) ON DELETE CASCADE
         );
@@ -61,6 +68,15 @@ class ChannelConfig(BaseModel):
     enable_chat_overlay: Optional[bool]
     keep_chat_overlay: Optional[bool]
 
+    # YouTube upload fields. None means "use the app-wide default".
+    enable_youtube_upload: bool
+    youtube_account: Optional[str]
+    youtube_title_template: Optional[str]
+    youtube_description_template: Optional[str]
+    youtube_privacy: Optional[str]
+    youtube_playlist_name: Optional[str]
+    delete_after_upload: bool
+
     def __init__(
         self,
         id: int,
@@ -80,6 +96,13 @@ class ChannelConfig(BaseModel):
         chat_message_duration: Optional[float] = None,
         enable_chat_overlay: Optional[bool] = None,
         keep_chat_overlay: Optional[bool] = None,
+        enable_youtube_upload: Optional[bool] = None,
+        youtube_account: Optional[str] = None,
+        youtube_title_template: Optional[str] = None,
+        youtube_description_template: Optional[str] = None,
+        youtube_privacy: Optional[str] = None,
+        youtube_playlist_name: Optional[str] = None,
+        delete_after_upload: Optional[bool] = None,
     ) -> None:
         super().__init__()
         self.id = id
@@ -109,6 +132,13 @@ class ChannelConfig(BaseModel):
         self.keep_chat_overlay = (
             keep_chat_overlay if keep_chat_overlay is not None else self.DEFAULT_KEEP_CHAT_OVERLAY
         )
+        self.enable_youtube_upload = bool(enable_youtube_upload)
+        self.youtube_account = youtube_account
+        self.youtube_title_template = youtube_title_template
+        self.youtube_description_template = youtube_description_template
+        self.youtube_privacy = youtube_privacy
+        self.youtube_playlist_name = youtube_playlist_name
+        self.delete_after_upload = bool(delete_after_upload)
 
     @classmethod
     async def initialize(cls):

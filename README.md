@@ -1,6 +1,6 @@
 # Vodloader
 
-Captures Twitch streams (upload to YouTube not implemented yet). Runs as a Docker stack: the vodloader app plus nginx as a reverse proxy.
+Captures Twitch streams and can upload them to YouTube. Runs as a Docker stack: the vodloader app plus nginx as a reverse proxy.
 
 ## Quick start
 

@@ -60,8 +60,33 @@ async def _add_third_party_emotes(db: BaseDatabase, cursor: Any) -> None:
     await add_column_if_missing(cursor, 'twitch_message', 'third_party_emotes', 'VARCHAR(2048) DEFAULT NULL')
 
 
+async def _add_youtube_upload_settings(db: BaseDatabase, cursor: Any) -> None:
+    for column, definition in (
+        ('enable_youtube_upload', 'BOOL DEFAULT FALSE'),
+        ('youtube_account', 'VARCHAR(64) DEFAULT NULL'),
+        ('youtube_title_template', 'VARCHAR(255) DEFAULT NULL'),
+        ('youtube_description_template', 'VARCHAR(5000) DEFAULT NULL'),
+        ('youtube_privacy', 'VARCHAR(16) DEFAULT NULL'),
+        ('youtube_playlist_name', 'VARCHAR(150) DEFAULT NULL'),
+        ('delete_after_upload', 'BOOL DEFAULT FALSE'),
+    ):
+        await add_column_if_missing(cursor, 'channel_config', column, definition)
+
+
+async def _drop_unused_youtube_video(db: BaseDatabase, cursor: Any) -> None:
+    """youtube_video was never written to; youtube_upload replaces it. Keep it if it has rows."""
+    try:
+        await cursor.execute('SELECT COUNT(*) FROM youtube_video;')
+    except Exception:
+        return                                  # already gone
+    if (await cursor.fetchone())[0] == 0:
+        await cursor.execute('DROP TABLE youtube_video;')
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, 'add twitch_message.third_party_emotes', _add_third_party_emotes),
+    Migration(2, 'add channel_config YouTube upload settings', _add_youtube_upload_settings),
+    Migration(3, 'drop unused youtube_video table', _drop_unused_youtube_video),
 ]
 
 

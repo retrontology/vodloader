@@ -110,6 +110,15 @@ async def transcode(video: VideoFile, cancellation_event: Optional[asyncio.Event
         raise
 
 
+async def _queue_upload(video: VideoFile) -> None:
+    """Hand a finished video to the YouTube upload queue, if its channel uploads."""
+    try:
+        from vodloader.youtube.uploader import queue_upload
+        await queue_upload(video)
+    except Exception as e:
+        logger.error(f"Could not queue video {video.id} for upload: {e}")
+
+
 async def transcode_listener():
     """
     Listen for videos to transcode and process them.
@@ -168,7 +177,9 @@ async def transcode_listener():
                             logger.info(f"No chat messages found for video {video.id}, performing regular transcode")
                             await transcode(video, _transcoding_cancellation_event)
                             logger.info(f"Successfully transcoded video {video.id}")
-                        
+
+                    await _queue_upload(video)
+
                 except asyncio.CancelledError:
                     logger.info(f"Transcoding cancelled for video {video.id}")
                     break
