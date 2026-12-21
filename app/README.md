@@ -56,6 +56,7 @@ app/
 │   ├── run.py           # Entry point: API, webhooks, chat bot, transcoding
 │   ├── config.py        # Environment/config loading
 │   ├── database.py      # DB access layer
+│   ├── migrations.py    # Numbered schema migrations, applied at startup
 │   ├── twitch.py        # Twitch API and webhook handling
 │   ├── vodloader.py     # Stream subscription and download
 │   ├── chat.py          # Twitch chat bot; stores each message with its emotes

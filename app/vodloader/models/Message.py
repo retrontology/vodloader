@@ -58,33 +58,10 @@ class Message(BaseModel):
     user_id: int
     user_type: str
     # BTTV/FFZ/7TV emotes found when the message arrived, in the form
-    # "provider:id:start-end,start-end/...". New columns must stay last here
-    # and in __init__: rows are loaded by position, and a migrated table has
-    # them appended at the end.
+    # "provider:id:start-end,start-end/...". Added by migration 1; see
+    # vodloader/migrations.py for why new columns must stay last.
     third_party_emotes: Optional[str]
 
-    @classmethod
-    async def initialize(cls):
-        await super().initialize()
-        await cls._add_missing_column('third_party_emotes', 'VARCHAR(2048) DEFAULT NULL')
-
-    @classmethod
-    async def _add_missing_column(cls, column: str, definition: str) -> None:
-        """Add a column to a table created before the column existed."""
-        db = await get_db()
-        connection = await db.connect()
-        cursor = await connection.cursor()
-        try:
-            try:
-                await cursor.execute(f'SELECT {column} FROM {cls.table_name} LIMIT 0;')
-            except Exception:
-                await cursor.execute(f'ALTER TABLE {cls.table_name} ADD COLUMN {column} {definition};')
-                await connection.commit()
-        finally:
-            await cursor.close()
-            closer = connection.close()
-            if closer: await closer
-    
     def __init__(
             self,
             id: str,
