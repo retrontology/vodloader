@@ -5,7 +5,7 @@ Third-party emote lists (BetterTTV, FrankerFaceZ, 7TV) for a Twitch channel.
 import asyncio
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, Iterable, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, Optional, Tuple
 
 from .matching import EmoteRef
 
@@ -90,8 +90,18 @@ async def fetch_channel_emotes(channel_id: int, get_json: GetJson = get_json) ->
     return names
 
 
+# When two providers have an emote with the same name, the higher one is used.
+_PROVIDER_RANK = {'ffz': 1, 'bttv': 2, '7tv': 3}
+
+
 class EmoteRegistry:
-    """Caches each channel's emote names and refreshes them when they get old."""
+    """
+    Caches each channel's emote names and refreshes them when they get old.
+
+    Live changes (see emotes/live.py) are laid over the fetched list for a
+    while, because the providers cache their REST responses and a refresh
+    soon after a change can still return the old list.
+    """
 
     RETRY_AFTER_FAILURE = 60
 
@@ -100,6 +110,7 @@ class EmoteRegistry:
         fetcher: Callable[[int], Awaitable[EmoteNames]] = fetch_channel_emotes,
         ttl: float = 600,
         clock: Callable[[], float] = time.monotonic,
+        live_grace: float = 900,
     ) -> None:
         self._fetcher = fetcher
         self._ttl = ttl
@@ -107,6 +118,9 @@ class EmoteRegistry:
         self._names: Dict[int, EmoteNames] = {}
         self._refresh_at: Dict[int, float] = {}
         self._locks: Dict[int, asyncio.Lock] = {}
+        self._live_grace = live_grace
+        # channel -> emote -> (its name, or None if removed; when to forget this)
+        self._live: Dict[int, Dict[EmoteRef, Tuple[Optional[str], float]]] = {}
 
     async def names_for(self, channel_id: int) -> EmoteNames:
         """Emote names for a channel; an older list (or none) if a refresh fails."""
@@ -119,4 +133,37 @@ class EmoteRegistry:
                 except Exception as e:
                     logger.warning(f'Could not refresh emotes for channel {channel_id}: {e}')
                     self._refresh_at[channel_id] = self._clock() + self.RETRY_AFTER_FAILURE
-            return self._names.get(channel_id, {})
+            return self._with_live_changes(channel_id, self._names.get(channel_id, {}))
+
+    def invalidate(self, channel_id: int) -> None:
+        """Fetch this channel's emotes again the next time they are asked for."""
+        self._refresh_at.pop(channel_id, None)
+
+    def apply_changes(self, channel_id: int, changes: Iterable[Any]) -> None:
+        """Record live additions and removals (Added / Removed from emotes/live.py)."""
+        live = self._live.setdefault(channel_id, {})
+        forget_at = self._clock() + self._live_grace
+        for change in changes:
+            live.pop(change.ref, None)      # re-insert so the latest change is applied last
+            live[change.ref] = (getattr(change, 'name', None), forget_at)
+
+    def _with_live_changes(self, channel_id: int, names: EmoteNames) -> EmoteNames:
+        live = self._live.get(channel_id)
+        if not live:
+            return names
+        now = self._clock()
+        for ref in [ref for ref, (_, forget_at) in live.items() if now >= forget_at]:
+            del live[ref]
+        if not live:
+            return names
+
+        names = dict(names)
+        for ref, (name, _) in live.items():
+            for old_name in [n for n, existing in names.items() if existing == ref]:
+                del names[old_name]
+            if name is None:
+                continue
+            existing = names.get(name)
+            if existing is None or _PROVIDER_RANK.get(ref.provider, 0) >= _PROVIDER_RANK.get(existing.provider, 0):
+                names[name] = ref
+        return names

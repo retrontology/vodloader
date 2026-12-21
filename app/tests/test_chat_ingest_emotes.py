@@ -57,3 +57,64 @@ def test_message_is_still_saved_when_emote_lookup_fails(db_path):
     saved = ingest(FakeRegistry(error=RuntimeError('boom')))
     assert saved.content == 'Kappa that was catJAM catJAM'
     assert saved.third_party_emotes is None
+
+
+class FakeLive:
+    def __init__(self):
+        self.calls = []
+
+    async def watch(self, channel_id):
+        self.calls.append(('watch', channel_id))
+
+    async def unwatch(self, channel_id):
+        self.calls.append(('unwatch', channel_id))
+
+    async def start(self):
+        self.calls.append(('start',))
+
+    async def stop(self):
+        self.calls.append(('stop',))
+
+
+class Channel:
+    id, login = 42, 'SomeChannel'
+
+
+def test_joining_and_leaving_a_channel_follows_and_unfollows_its_emote_changes():
+    async def run():
+        live = FakeLive()
+        bot = AsyncTwitchBot(emotes=FakeRegistry(), live_emotes=live)
+        await bot.join_channel(Channel())
+        await bot.leave_channel(Channel())
+        return live.calls
+    assert asyncio.run(run()) == [('watch', 42), ('unwatch', 42)]
+
+
+def test_emote_feeds_run_while_the_bot_runs():
+    async def run():
+        live = FakeLive()
+        bot = AsyncTwitchBot(emotes=FakeRegistry(), live_emotes=live)
+
+        async def connect_once():
+            bot.running = False               # end the reconnect loop after one attempt
+            return False
+        bot.connect = connect_once
+        await bot.start()
+        started = list(live.calls)
+        await bot.stop()
+        return started, live.calls
+    started, calls = asyncio.run(run())
+    assert started == [('start',)]
+    assert calls == [('start',), ('stop',)]
+
+
+def test_a_broken_emote_feed_does_not_stop_the_bot_joining_a_channel():
+    class BrokenLive(FakeLive):
+        async def watch(self, channel_id):
+            raise RuntimeError('feed down')
+
+    async def run():
+        bot = AsyncTwitchBot(emotes=FakeRegistry(), live_emotes=BrokenLive())
+        await bot.join_channel(Channel())
+        return bot.target_channels
+    assert asyncio.run(run()) == {'#somechannel'}
