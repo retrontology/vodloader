@@ -118,6 +118,107 @@ def _select_chat_h265_encoder() -> str:
     return 'libx265'
 
 
+@lru_cache(maxsize=1)
+def gpu_composition_available() -> bool:
+    """
+    Whether ffmpeg can decode, overlay and encode entirely on an NVIDIA GPU.
+
+    Checked by running the same kind of filter graph on one blank frame,
+    because a build can list the CUDA filters and still fail to use them
+    (no GPU in the container, driver mismatch).
+    """
+    if not _is_ffmpeg_nvenc_usable():
+        return False
+
+    test_cmd = [
+        'ffmpeg', '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'color=size=640x360:rate=1:color=black',
+        '-f', 'lavfi', '-i', 'color=size=64x64:rate=1:color=white',
+        '-filter_complex',
+        '[0:v]format=yuv420p,hwupload_cuda[base];'
+        '[1:v]format=yuva420p,hwupload_cuda[ov];'
+        '[base][ov]overlay_cuda=8:8[v]',
+        '-map', '[v]', '-frames:v', '1', '-an', '-c:v', 'hevc_nvenc', '-f', 'null', '-',
+    ]
+    try:
+        result = subprocess.run(test_cmd, capture_output=True, text=True, check=False, timeout=30)
+    except Exception as e:
+        logger.warning(f"Failed GPU composition check: {e}")
+        return False
+
+    if result.returncode == 0:
+        logger.info("GPU decode and overlay are available for chat composition")
+        return True
+    logger.warning(
+        "GPU decode and overlay are not usable, composing on the CPU: "
+        f"{(result.stderr or '').strip()[-500:]}"
+    )
+    return False
+
+
+def build_composition_command(
+    original_path: Union[str, Path],
+    output_path: Union[str, Path],
+    overlay_x: int,
+    overlay_y: int,
+    overlay_width: int,
+    overlay_height: int,
+    frame_rate: float,
+    has_audio: bool,
+    video_codec: str,
+    audio_codec: str,
+    preset: str,
+    crf: int,
+    gpu_filters: bool,
+) -> List[str]:
+    """
+    The ffmpeg command that overlays raw RGBA frames from stdin onto a video.
+
+    With gpu_filters the video is decoded by NVDEC, blended by overlay_cuda
+    and handed to the encoder without leaving GPU memory, which costs about a
+    third of the CPU of doing the decode and blend in software. Only the small
+    overlay frames are converted on the CPU and uploaded.
+    """
+    if gpu_filters:
+        decode_args = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
+        # overlay_cuda needs a planar YUV base to blend an overlay with alpha.
+        graph = (
+            '[0:v]scale_cuda=format=yuv420p[base];'
+            '[1:v]format=yuva420p,hwupload_cuda[ov];'
+            f'[base][ov]overlay_cuda={overlay_x}:{overlay_y}:eof_action=pass[v]'
+        )
+        pixel_format_args: List[str] = []
+    else:
+        decode_args = []
+        graph = f'[0:v][1:v]overlay={overlay_x}:{overlay_y}:eof_action=pass[v]'
+        pixel_format_args = ['-pix_fmt', 'yuv420p']
+
+    # NVENC uses CQ instead of CRF.
+    quality_args = ['-cq', str(crf)] if video_codec.endswith('_nvenc') else ['-crf', str(crf)]
+
+    return [
+        'ffmpeg', '-y', '-hide_banner', '-nostats',
+        # Original video input
+        *decode_args,
+        '-i', str(original_path),
+        # Overlay frames input (streaming, uncompressed)
+        '-f', 'rawvideo',
+        '-pix_fmt', 'rgba',
+        '-s', f'{overlay_width}x{overlay_height}',
+        '-r', str(frame_rate),
+        '-i', '-',  # Read from stdin
+        '-filter_complex', graph,
+        '-map', '[v]',
+        *(['-map', '0:a'] if has_audio else []),
+        '-vcodec', video_codec,
+        '-acodec', audio_codec,
+        '-preset', preset,
+        *pixel_format_args,
+        *quality_args,
+        str(output_path)
+    ]
+
+
 @dataclass
 class VideoInfo:
     """Container for video metadata."""
@@ -346,7 +447,8 @@ class StreamingComposer:
         audio_codec: str = 'aac',
         preset: str = 'medium',
         crf: int = 12,
-        cancellation_event: Optional[asyncio.Event] = None
+        cancellation_event: Optional[asyncio.Event] = None,
+        gpu_filters: Optional[bool] = None,
     ) -> Path:
         """
         Compose video with streaming overlay frames.
@@ -367,6 +469,8 @@ class StreamingComposer:
             preset: Encoding preset
             crf: Constant rate factor
             cancellation_event: Event to signal cancellation
+            gpu_filters: Decode and overlay on the GPU. Chosen automatically
+                when omitted: on if the encoder is NVENC and CUDA filters work.
             
         Returns:
             Path to composed video
@@ -385,39 +489,28 @@ class StreamingComposer:
         
         try:
             selected_video_codec = video_codec or _select_chat_h265_encoder()
+            if gpu_filters is None:
+                gpu_filters = selected_video_codec.endswith('_nvenc') and gpu_composition_available()
 
-            # Build codec-specific quality arguments
-            video_quality_args: List[str]
-            if selected_video_codec.endswith('_nvenc'):
-                # NVENC uses CQ instead of CRF.
-                video_quality_args = ['-cq', str(crf)]
-            else:
-                video_quality_args = ['-crf', str(crf)]
-
-            # Build ffmpeg command
-            cmd = [
-                'ffmpeg', '-y', '-hide_banner', '-nostats',
-                # Original video input
-                '-i', str(original_path),
-                # Overlay frames input (streaming, uncompressed)
-                '-f', 'rawvideo',
-                '-pix_fmt', 'rgba',
-                '-s', f'{overlay_width}x{overlay_height}',
-                '-r', str(original_info.frame_rate),
-                '-i', '-',  # Read from stdin
-                # Apply overlay filter
-                '-filter_complex', f'[0:v][1:v]overlay={overlay_x}:{overlay_y}:eof_action=pass[v]',
-                # Map streams
-                '-map', '[v]',
-                '-map', '0:a' if original_info.has_audio else '0:v',
-                # Output settings
-                '-vcodec', selected_video_codec,
-                '-acodec', audio_codec,
-                '-preset', preset,
-                '-pix_fmt', 'yuv420p',
-                *video_quality_args,
-                str(output_path)
-            ]
+            cmd = build_composition_command(
+                original_path=original_path,
+                output_path=output_path,
+                overlay_x=overlay_x,
+                overlay_y=overlay_y,
+                overlay_width=overlay_width,
+                overlay_height=overlay_height,
+                frame_rate=original_info.frame_rate,
+                has_audio=original_info.has_audio,
+                video_codec=selected_video_codec,
+                audio_codec=audio_codec,
+                preset=preset,
+                crf=crf,
+                gpu_filters=gpu_filters,
+            )
+            logger.info(
+                f"Composing with {selected_video_codec}, "
+                f"{'GPU' if gpu_filters else 'CPU'} decode and overlay"
+            )
             
             logger.debug(f"Starting streaming composition: {' '.join(cmd)}")
             

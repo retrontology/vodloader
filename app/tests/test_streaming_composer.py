@@ -72,3 +72,28 @@ def test_raw_overlay_frames_are_composited_onto_the_video(source, tmp_path):
     assert inside[2][0] < 40                        # 0.2s: overlay still empty, video shows through
     assert inside[15][0] > 200 and inside[15][1] < 60   # 1.5s: red message is on
     assert outside.max() < 40                       # the rest of the picture is untouched
+
+
+def test_gpu_decode_and_overlay_give_the_same_picture(source, tmp_path):
+    from vodloader.ffmpeg import gpu_composition_available
+    if not gpu_composition_available():
+        pytest.skip('no NVIDIA GPU usable by ffmpeg here')
+
+    output = tmp_path / 'out.mp4'
+    total = FPS * SECONDS
+    info = VideoInfo(width=VIDEO_W, height=VIDEO_H, frame_rate=float(FPS), duration=float(SECONDS), codec='h264')
+
+    async def run():
+        await StreamingComposer().compose_with_overlay(
+            original_path=source, output_path=output, overlay_x=10, overlay_y=20,
+            overlay_width=OVERLAY_W, overlay_height=OVERLAY_H,
+            frame_generator=batched_stream(red_from_one_second(), FPS, total, batch_frames=7),
+            total_frames=total, original_info=info, gpu_filters=True)
+    asyncio.run(run())
+
+    video = decode(output)
+    assert len(video) == total
+    inside = video[:, 20 + OVERLAY_H // 2, 10 + OVERLAY_W // 2]
+    assert inside[2][0] < 40
+    assert inside[15][0] > 200 and inside[15][1] < 60
+    assert video[:, 5, 5].max() < 40

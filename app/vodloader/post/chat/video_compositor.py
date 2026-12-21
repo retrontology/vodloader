@@ -12,7 +12,10 @@ from pathlib import Path
 from typing import Dict, Tuple, Optional, AsyncGenerator
 
 from vodloader.models.ChannelConfig import ChannelConfig
-from vodloader.ffmpeg import probe_video, StreamingComposer, calculate_overlay_position, VideoInfo, CompositionError
+from vodloader.ffmpeg import (
+    probe_video, StreamingComposer, calculate_overlay_position, VideoInfo, CompositionError,
+    gpu_composition_available,
+)
 from .frames import ChatFrames, batched_stream
 
 logger = logging.getLogger('vodloader.post.chat.video_compositor')
@@ -93,19 +96,33 @@ async def composite_videos(
             f"with position='{position}' and padding={padding}px, {total_frames} frames"
         )
 
-        await StreamingComposer().compose_with_overlay(
-            original_path=original_path,
-            output_path=output_path,
-            overlay_x=overlay_x,
-            overlay_y=overlay_y,
-            overlay_width=chat_frames.width,
-            overlay_height=chat_frames.height,
-            frame_generator=batched_stream(chat_frames, original_info.frame_rate, total_frames),
-            total_frames=total_frames,
-            original_info=original_info,
-            crf=12,  # High quality for chat overlays
-            cancellation_event=cancellation_event,
-        )
+        async def compose(gpu_filters: bool) -> None:
+            await StreamingComposer().compose_with_overlay(
+                original_path=original_path,
+                output_path=output_path,
+                overlay_x=overlay_x,
+                overlay_y=overlay_y,
+                overlay_width=chat_frames.width,
+                overlay_height=chat_frames.height,
+                # A fresh stream per attempt, so a retry starts from frame 0.
+                frame_generator=batched_stream(chat_frames, original_info.frame_rate, total_frames),
+                total_frames=total_frames,
+                original_info=original_info,
+                crf=12,  # High quality for chat overlays
+                cancellation_event=cancellation_event,
+                gpu_filters=gpu_filters,
+            )
+
+        # Decode and overlay on the GPU when it can, to leave the CPU free.
+        # A source the GPU cannot decode fails there, so fall back to the CPU.
+        if gpu_composition_available():
+            try:
+                await compose(gpu_filters=True)
+            except CompositionError as e:
+                logger.warning(f"GPU composition failed, retrying on the CPU: {e}")
+                await compose(gpu_filters=False)
+        else:
+            await compose(gpu_filters=False)
 
         logger.info(f"Successfully composed video with streaming overlay: {output_path}")
 
