@@ -1,9 +1,8 @@
 """
 Video compositor for chat overlay composition.
 
-This module handles the composition of original stream videos with chat overlay videos
-using the unified FFmpeg interface. It supports configurable positioning, frame rate 
-synchronization, and quality preservation with streaming composition.
+This module composites original stream videos with their chat overlay using
+the unified FFmpeg interface, with configurable positioning.
 """
 
 import asyncio
@@ -13,8 +12,11 @@ from pathlib import Path
 from typing import Dict, Tuple, Optional, AsyncGenerator
 
 from vodloader.models.ChannelConfig import ChannelConfig
-from vodloader.ffmpeg import probe_video, StreamingComposer, calculate_overlay_position, VideoInfo, CompositionError
-from playwright.async_api import Page
+from vodloader.ffmpeg import (
+    probe_video, StreamingComposer, calculate_overlay_position, VideoInfo, CompositionError,
+    gpu_composition_available,
+)
+from .frames import ChatFrames, batched_stream
 
 logger = logging.getLogger('vodloader.post.chat.video_compositor')
 
@@ -53,95 +55,88 @@ async def get_video_info(video_path: Path) -> VideoInfo:
 
 async def composite_videos(
     original_path: Path,
-    page: Page,
     output_path: Path,
     config: ChannelConfig,
-    frame_generator: AsyncGenerator[bytes, None],
-    total_frames: int
+    chat_frames: ChatFrames,
+    original_info: VideoInfo,
+    cancellation_event: Optional[asyncio.Event] = None,
 ) -> None:
     """
-    Composite original video with streaming chat overlay frames directly.
-    
-    This method uses the unified FFmpeg interface for streaming composition.
-    
+    Composite the original video with its chat overlay.
+
     Args:
         original_path: Path to the original video file
-        page: Playwright page instance for generating overlay frames
         output_path: Path where the composite video will be saved
-        config: Channel configuration containing overlay settings
-        frame_generator: Async generator yielding PNG frame bytes
-        total_frames: Total number of frames to process
-        
+        config: Channel configuration containing overlay position settings
+        chat_frames: Builds the overlay frame for any moment of the video
+        original_info: Metadata of the original video
+        cancellation_event: Event to signal cancellation
+
     Raises:
         VideoCompositionError: If composition fails
+        asyncio.CancelledError: If operation is cancelled
     """
     logger.info(f"Starting streaming video composition: {original_path} -> {output_path}")
-    
+
     try:
-        # Get original video information using unified interface
-        logger.debug("Analyzing original video file")
-        original_info = await get_video_info(original_path)
-        
-        logger.info(
-            f"Original video: {original_info.resolution_string} "
-            f"@ {original_info.frame_rate:.2f}fps, {original_info.duration:.1f}s, "
-            f"codec: {original_info.codec}"
-        )
-        
-        # Calculate overlay dimensions and position
-        overlay_width, overlay_height = _calculate_overlay_dimensions_from_page(page, config, original_info)
         position = config.get_chat_position()
         padding = config.get_chat_padding()
-        
         overlay_x, overlay_y = calculate_overlay_position(
             original_info.width,
             original_info.height,
-            overlay_width,
-            overlay_height,
+            chat_frames.width,
+            chat_frames.height,
             position,
             padding
         )
-        
+        total_frames = int(original_info.duration * original_info.frame_rate)
+
         logger.info(
-            f"Streaming overlay: {overlay_width}x{overlay_height} at ({overlay_x}, {overlay_y}) "
-            f"with position='{position}' and padding={padding}px"
+            f"Streaming overlay: {chat_frames.width}x{chat_frames.height} at ({overlay_x}, {overlay_y}) "
+            f"with position='{position}' and padding={padding}px, {total_frames} frames"
         )
-        
-        # Use unified streaming composer
-        composer = StreamingComposer()
-        
-        await composer.compose_with_overlay(
-            original_path=original_path,
-            output_path=output_path,
-            overlay_x=overlay_x,
-            overlay_y=overlay_y,
-            frame_generator=frame_generator,
-            total_frames=total_frames,
-            original_info=original_info,
-            crf=12  # High quality for chat overlays
-        )
-        
+
+        async def compose(gpu_filters: bool) -> None:
+            await StreamingComposer().compose_with_overlay(
+                original_path=original_path,
+                output_path=output_path,
+                overlay_x=overlay_x,
+                overlay_y=overlay_y,
+                overlay_width=chat_frames.width,
+                overlay_height=chat_frames.height,
+                # A fresh stream per attempt, so a retry starts from frame 0.
+                frame_generator=batched_stream(chat_frames, original_info.frame_rate, total_frames),
+                total_frames=total_frames,
+                original_info=original_info,
+                crf=12,  # High quality for chat overlays
+                cancellation_event=cancellation_event,
+                gpu_filters=gpu_filters,
+            )
+
+        # Decode and overlay on the GPU when it can, to leave the CPU free.
+        # A source the GPU cannot decode fails there, so fall back to the CPU.
+        if gpu_composition_available():
+            try:
+                await compose(gpu_filters=True)
+            except CompositionError as e:
+                logger.warning(f"GPU composition failed, retrying on the CPU: {e}")
+                await compose(gpu_filters=False)
+        else:
+            await compose(gpu_filters=False)
+
         logger.info(f"Successfully composed video with streaming overlay: {output_path}")
-        
+
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         logger.error(f"Streaming composition failed: {e}")
         raise VideoCompositionError(f"Streaming composition failed: {e}") from e
 
 
-def _calculate_overlay_dimensions_from_page(page: Page, config: ChannelConfig, original_info: VideoInfo) -> Tuple[int, int]:
-    """
-    Calculate overlay dimensions from page configuration.
-    
-    Args:
-        page: Playwright page instance
-        config: Channel configuration
-        original_info: Original video information
-        
-    Returns:
-        Tuple of (width, height) for the chat overlay
-    """
+def overlay_dimensions(config: ChannelConfig, original_info: VideoInfo) -> Tuple[int, int]:
+    """Width and height of the chat overlay for a video."""
     from vodloader.ffmpeg.utils import calculate_overlay_dimensions
-    
+
     return calculate_overlay_dimensions(
         video_width=original_info.width,
         video_height=original_info.height,

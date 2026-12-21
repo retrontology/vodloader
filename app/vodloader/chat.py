@@ -6,6 +6,9 @@ import re
 from typing import Set, Optional
 from vodloader.models import Message, ClearChatEvent, ClearMsgEvent, TwitchChannel
 from vodloader.util import MockEvent
+from vodloader.emotes.matching import find_third_party_emotes, format_third_party_tag
+from vodloader.emotes.providers import EmoteRegistry
+from vodloader.emotes.live import LiveEmoteUpdates
 
 
 PASSWORD_LENGTH = 16
@@ -14,8 +17,15 @@ TWITCH_IRC_PORT = 6667
 
 
 class AsyncTwitchBot:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        emotes: Optional[EmoteRegistry] = None,
+        live_emotes: Optional[LiveEmoteUpdates] = None,
+    ) -> None:
         self.logger = logging.getLogger('vodloader.chatbot')
+        self.emotes = emotes or EmoteRegistry()
+        # Pushes 7TV/BTTV emote changes into the registry as they happen.
+        self.live_emotes = live_emotes or LiveEmoteUpdates(self.emotes)
         self.username = self.gen_username()
         self.password = self.gen_password()
         self.reader: Optional[asyncio.StreamReader] = None
@@ -118,6 +128,7 @@ class AsyncTwitchBot:
         
         # Add to target channels (persistent)
         self.target_channels.add(channel_name)
+        await self._follow_emotes(self.live_emotes.watch, channel)
         
         # Join if we have an active connection and not already joined
         if self.writer and channel_name not in self.channels:
@@ -129,10 +140,18 @@ class AsyncTwitchBot:
         
         # Remove from target channels (persistent)
         self.target_channels.discard(channel_name)
+        await self._follow_emotes(self.live_emotes.unwatch, channel)
         
         # Leave if we have an active connection and currently joined
         if self.writer and channel_name in self.channels:
             await self._send_raw(f'PART {channel_name}')
+
+    async def _follow_emotes(self, action, channel: TwitchChannel) -> None:
+        """Live emote updates are a nicety; never let them break joining chat."""
+        try:
+            await action(channel.id)
+        except Exception as e:
+            self.logger.warning(f'Live emote updates unavailable for {channel.login}: {e}')
 
     async def _rejoin_target_channels(self) -> None:
         """Rejoin all channels we should be connected to"""
@@ -252,10 +271,26 @@ class AsyncTwitchBot:
             )
             
             message = Message.from_event(mock_event)
+            message.third_party_emotes = await self._find_third_party_emotes(message)
             await message.save()
             self.logger.debug(f'Saved message from {message.display_name}: {message.content[:50]}...')
         except Exception as e:
             self.logger.error(f'Failed to save message: {e}')
+
+    async def _find_third_party_emotes(self, message: Message) -> Optional[str]:
+        """
+        Record which words are BTTV/FFZ/7TV emotes right now, the way Twitch
+        records its own. Channels change their emotes, so this cannot be
+        worked out reliably later. A failed lookup must never lose the message.
+        """
+        try:
+            names = await self.emotes.names_for(message.channel)
+            return format_third_party_tag(
+                find_third_party_emotes(message.content, names, message.emotes)
+            )
+        except Exception as e:
+            self.logger.warning(f'Emote lookup failed for channel {message.channel}: {e}')
+            return None
 
     async def _handle_clearchat(self, parsed_message: dict):
         """Handle CLEARCHAT command"""
@@ -347,6 +382,7 @@ class AsyncTwitchBot:
         """Start the bot with automatic reconnection"""
         self.running = True
         reconnect_delay = self._reconnect_delay
+        await self.live_emotes.start()
         
         try:
             while self.running:
@@ -381,6 +417,7 @@ class AsyncTwitchBot:
         """Stop the bot gracefully"""
         self.logger.info('Stopping Twitch IRC bot...')
         self.running = False
+        await self.live_emotes.stop()
         await self._disconnect_async()
         self.logger.info('Twitch IRC bot stopped')
 

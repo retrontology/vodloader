@@ -24,5 +24,9 @@ MODELS: List[BaseModel] = [
 
 
 async def initialize_models():
+    """Create any missing tables, then bring existing ones up to date."""
+    from vodloader.migrations import run_migrations
+
     for model in MODELS:
         await model.initialize()
+    await run_migrations()

@@ -56,17 +56,19 @@ app/
 │   ├── run.py           # Entry point: API, webhooks, chat bot, transcoding
 │   ├── config.py        # Environment/config loading
 │   ├── database.py      # DB access layer
+│   ├── migrations.py    # Numbered schema migrations, applied at startup
 │   ├── twitch.py        # Twitch API and webhook handling
 │   ├── vodloader.py     # Stream subscription and download
-│   ├── chat.py          # Twitch chat bot
+│   ├── chat.py          # Twitch chat bot; stores each message with its emotes
+│   ├── emotes/          # BTTV/FFZ/7TV emote lists, emote position tags, emote images
 │   ├── api/             # Quart REST API (channels, chat config)
 │   ├── models/          # Data models (channels, videos, etc.)
 │   ├── post/            # Post-processing: transcoding, chat overlay (YouTube upload not implemented)
 │   │   ├── transcoding.py
-│   │   ├── chat_video.py
-│   │   ├── chat/        # Chat renderer (Playwright)
+│   │   ├── chat/        # Chat overlay: one-time message layout (Playwright), frame building
 │   │   └── ...
 │   └── ffmpeg/          # FFmpeg helpers
+├── tests/               # pytest suite (`pip install -e .[dev]`, then `pytest`)
 ├── pyproject.toml
 ├── __about__.py         # Version
 └── README.md            # This file

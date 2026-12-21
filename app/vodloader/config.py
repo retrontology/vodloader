@@ -19,6 +19,8 @@ DB_PORT = os.environ.get("DB_PORT")
 DB_USER = os.environ.get("DB_USER")
 DB_PASS = os.environ.get("DB_PASS")
 DB_SCHEMA = os.environ.get("DB_SCHEMA", "vodloader")
+# Downloaded emote images are kept here so each is fetched once.
+EMOTE_CACHE_DIR = Path(os.environ.get("EMOTE_CACHE_DIR", DOWNLOAD_DIR / ".emote_cache"))
 
 
 
