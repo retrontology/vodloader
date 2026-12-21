@@ -4,6 +4,7 @@ Core FFmpeg functionality with unified interface.
 
 import ffmpeg
 import asyncio
+import collections
 import subprocess
 import logging
 from functools import lru_cache
@@ -327,6 +328,8 @@ class StreamingComposer:
     def __init__(self):
         self.process: Optional[asyncio.subprocess.Process] = None
         self._composition_start_time: Optional[float] = None
+        self._stderr_task: Optional[asyncio.Task] = None
+        self._stderr_tail: collections.deque = collections.deque(maxlen=200)
     
     async def compose_with_overlay(
         self,
@@ -388,7 +391,7 @@ class StreamingComposer:
 
             # Build ffmpeg command
             cmd = [
-                'ffmpeg', '-y',
+                'ffmpeg', '-y', '-hide_banner', '-nostats',
                 # Original video input
                 '-i', str(original_path),
                 # Overlay frames input (streaming)
@@ -412,13 +415,17 @@ class StreamingComposer:
             
             logger.debug(f"Starting streaming composition: {' '.join(cmd)}")
             
-            # Start process
+            # Start process. stderr must be drained continuously while frames
+            # are streamed: if it is left unread, ffmpeg blocks writing to a
+            # full stderr pipe, stops reading stdin, and drain() hangs forever.
             self.process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE
             )
+            self._stderr_tail.clear()
+            self._stderr_task = asyncio.create_task(self._drain_stderr(self.process.stderr))
             
             # Stream frames with cancellation support
             await self._stream_frames(frame_generator, total_frames, cancellation_event)
@@ -426,7 +433,7 @@ class StreamingComposer:
             # Wait for completion with cancellation support
             if cancellation_event:
                 # Create tasks for both process completion and cancellation
-                process_task = asyncio.create_task(self.process.communicate())
+                process_task = asyncio.create_task(self.process.wait())
                 cancellation_task = asyncio.create_task(cancellation_event.wait())
                 
                 done, pending = await asyncio.wait(
@@ -448,13 +455,14 @@ class StreamingComposer:
                     await self._cleanup_process()
                     raise asyncio.CancelledError("Composition cancelled")
                 
-                # Get the result from the completed process task
-                stdout, stderr = await process_task
+                await process_task
             else:
-                stdout, stderr = await self.process.communicate()
+                await self.process.wait()
+            
+            await self._stderr_task
             
             if self.process.returncode != 0:
-                error_msg = stderr.decode() if stderr else "Unknown error"
+                error_msg = self._stderr_text() or "Unknown error"
                 raise CompositionError(f"FFmpeg failed: {error_msg}")
             
             # Verify output
@@ -480,11 +488,44 @@ class StreamingComposer:
                 except Exception as cleanup_error:
                     logger.error(f"Failed to cleanup partial composition file: {cleanup_error}")
             raise
+        except CompositionError:
+            await self._cleanup_process()
+            raise
         except Exception as e:
             await self._cleanup_process()
-            raise CompositionError(f"Streaming composition failed: {e}") from e
+            stderr_text = self._stderr_text()
+            detail = f"\nffmpeg stderr:\n{stderr_text}" if stderr_text else ""
+            raise CompositionError(f"Streaming composition failed: {e}{detail}") from e
         finally:
+            if self._stderr_task and not self._stderr_task.done():
+                self._stderr_task.cancel()
+                try:
+                    await self._stderr_task
+                except asyncio.CancelledError:
+                    pass
+            self._stderr_task = None
             self.process = None
+    
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        """Read ffmpeg stderr until EOF, keeping the last lines for error reporting."""
+        # Read raw chunks rather than readline(): readline() raises on lines
+        # over the StreamReader limit, which would stop draining and bring the
+        # deadlock back.
+        pending = b''
+        while True:
+            chunk = await stream.read(65536)
+            if not chunk:
+                if pending:
+                    self._stderr_tail.append(pending.decode(errors='replace').rstrip())
+                return
+            *lines, pending = (pending + chunk).replace(b'\r', b'\n').split(b'\n')
+            pending = pending[-65536:]
+            for line in lines:
+                if line.strip():
+                    self._stderr_tail.append(line.decode(errors='replace').rstrip())
+    
+    def _stderr_text(self) -> str:
+        return "\n".join(self._stderr_tail)
     
     async def _stream_frames(
         self,
