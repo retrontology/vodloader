@@ -39,7 +39,7 @@ def test_cpu_filters_decode_and_overlay_in_system_memory():
     assert cmd[cmd.index('out.mp4') - 2:-1] != [] and '-pix_fmt' in cmd[cmd.index('-filter_complex'):]
 
 
-def test_gpu_filters_keep_the_video_on_the_gpu_from_decode_to_encode():
+def test_gpu_filters_decode_and_blend_on_the_gpu():
     cmd = command(gpu_filters=True)
     # Decoded frames stay in GPU memory...
     assert cmd[cmd.index('-hwaccel'):cmd.index('-hwaccel') + 4] == [
@@ -49,8 +49,13 @@ def test_gpu_filters_keep_the_video_on_the_gpu_from_decode_to_encode():
     graph = value_after(cmd, '-filter_complex')
     assert 'hwupload_cuda' in graph and 'overlay_cuda=20:30:eof_action=pass' in graph
     assert 'yuva420p' in graph                       # the overlay keeps its transparency
-    # ...and nothing asks for a system-memory pixel format before the encoder.
+    # ...and the encoder is given what the graph produces, with no further conversion.
     assert '-pix_fmt' not in cmd[cmd.index('-filter_complex'):]
+
+
+def test_gpu_frames_are_downloaded_before_they_reach_the_encoder():
+    graph = value_after(command(gpu_filters=True), '-filter_complex')
+    assert graph.endswith('overlay_cuda=20:30:eof_action=pass,hwdownload,format=yuv420p[v]')
 
 
 def test_quality_flag_matches_the_encoder():
